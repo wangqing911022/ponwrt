@@ -1,0 +1,274 @@
+name: Awrt PassWall
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag
+        required: true
+        type: string
+      prerelease:
+        description: Mark as prerelease
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build an7581 PassWall
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    environment: release
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Free build space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get clean
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+
+      - name: Cache downloads
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: awrt-dl-an7581-passwall-${{ hashFiles('configs/*.config', 'configs/*.conf') }}
+          restore-keys: |
+            awrt-dl-an7581-
+
+      - name: Install feeds and custom packages
+        run: |
+          cp configs/feeds.aurora-passwall.conf feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          # Drop feed copies replaced by pinned custom sources.
+          rm -rf package/feeds/luci/luci-theme-argon package/feeds/luci/luci-app-argon-config
+          rm -rf package/feeds/luci/luci-app-airoha-npu
+          rm -rf package/feeds/luci/luci-app-taskplan package/feeds/luci/luci-app-poweroffdevice
+          rm -rf package/feeds/istoreos_theme package/feeds/istoreos_argon
+
+          mkdir -p package/custom
+
+          git clone --depth 1 -b master https://github.com/jerrykuku/luci-theme-argon.git \
+            package/custom/luci-theme-argon
+          git clone --depth 1 -b main https://github.com/luanmuc/luci-app-airoha-npu.git \
+            package/custom/luci-app-airoha-npu
+          git clone --depth 1 -b main https://github.com/sirpdboy/luci-app-taskplan.git \
+            package/custom/luci-app-taskplan-src
+          git clone --depth 1 -b master https://github.com/sirpdboy/luci-app-poweroffdevice.git \
+            package/custom/luci-app-poweroffdevice-src
+
+          # Homebox v1.0.1 binary and LuCI app.
+          git clone --depth 1 -b main https://github.com/sirpdboy/netspeedtest.git \
+            /tmp/netspeedtest-src
+          cp -a /tmp/netspeedtest-src/homebox package/custom/homebox
+          git clone --depth 1 -b main https://github.com/selfcan/luci-app-homebox.git \
+            package/custom/luci-app-homebox
+          sed -i 's|LUCI_DEPENDS:=+homebox|LUCI_DEPENDS:=+homebox +luci-compat|' \
+            package/custom/luci-app-homebox/Makefile
+          cat > package/custom/luci-app-homebox/luasrc/model/cbi/homebox.lua <<'EOF'
+
+          local m, s
+
+          m = Map("homebox", translate("Homebox"), translate("Homebox is a tool for local network speed testing"))
+
+          m:section(SimpleSection).template = "homebox_status"
+
+          s=m:section(TypedSection, "homebox", translate("Global Settings"))
+          s.addremove=false
+          s.anonymous=true
+
+          s:option(Flag, "enabled", translate("Enable")).rmempty=false
+
+          function m.on_after_commit(self)
+          	luci.sys.call("/etc/init.d/homebox restart >/dev/null 2>&1")
+          end
+
+          return m
+          EOF
+
+          # iStoreOS QuickStart homepage and Go backend.
+          git clone --depth 1 -b main https://github.com/linkease/nas-packages-luci.git \
+            /tmp/nas-packages-luci-src
+          cp -a /tmp/nas-packages-luci-src/luci/luci-app-quickstart \
+            package/custom/luci-app-quickstart
+          git clone --depth 1 -b master https://github.com/linkease/nas-packages.git \
+            /tmp/nas-packages-src
+          cp -a /tmp/nas-packages-src/network/services/quickstart \
+            package/custom/quickstart
+          sed -i 's|procd_open_instance|mkdir -p /var/run/quickstart\n\tprocd_open_instance|' \
+            package/custom/quickstart/files/quickstart.init
+
+          chmod 0755 package/base-files/files/etc/uci-defaults/99-pku-repo
+          chmod 0755 package/base-files/files/etc/uci-defaults/99zz-argon-default
+          chmod 0755 package/base-files/files/etc/uci-defaults/99-disable-flow-offload
+          chmod 0755 package/base-files/files/etc/uci-defaults/99zz-timezone-shanghai
+          chmod 0755 package/base-files/files/etc/uci-defaults/99zz-quickstart-start
+          chmod 0755 package/base-files/files/etc/init.d/homebox
+
+      - name: Load repository signing key
+        env:
+          PONWRT_APK_PRIVATE_KEY: ${{ secrets.PONWRT_APK_PRIVATE_KEY }}
+        run: |
+          if [ -n "$PONWRT_APK_PRIVATE_KEY" ]; then
+            umask 077
+            printf '%s\n' "$PONWRT_APK_PRIVATE_KEY" > private-key.pem
+            openssl ec -in private-key.pem -pubout -out public-key.pem
+          fi
+
+      - name: Configure an7581 (PassWall, three devices)
+        run: |
+          ./scripts/kconfig.pl + configs/an7581.config configs/release-common.config > .config
+          ./scripts/kconfig.pl + .config configs/release-passwall.config > .config.new
+          mv .config.new .config
+          ./scripts/kconfig.pl + .config configs/three-devices.config > .config.new
+          mv .config.new .config
+          make defconfig
+
+      - name: Verify PassWall build
+        run: |
+          set -e
+          for pkg in luci-app-store luci-theme-argon luci-app-passwall \
+            luci-app-airoha-npu luci-i18n-airoha-npu-zh-cn \
+            luci-app-ttyd luci-app-taskplan luci-app-poweroffdevice \
+            homebox luci-app-homebox quickstart luci-app-quickstart; do
+            grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config || { echo "ERROR: ${pkg} is not selected"; exit 1; }
+          done
+
+          if grep -q '^CONFIG_PACKAGE_luci-app-openclash=y$' .config; then
+            echo "ERROR: OpenClash must not be selected in the PassWall build"; exit 1
+          fi
+          for pkg in luci-app-netspeedtest luci-app-wrtbwmon wrtbwmon \
+            luci-app-adbyby-plus adbyby librespeed-go iperf3; do
+            if grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+              echo "ERROR: ${pkg} should be removed"; exit 1
+            fi
+          done
+
+          for dep in dnsmasq-full bash curl ca-bundle ip-full unzip luci-compat xz-utils \
+            kmod-mt7915e kmod-mt7916-firmware wpad-openssl \
+            chinadns-ng dns2socks microsocks tcping ipt2socks \
+            xray-core sing-box smartdns \
+            flock coreutils-timeout ucode-mod-math \
+            lyaml lua libuci-lua luci-lib-jsonc coreutils-base64 coreutils-nohup \
+            resolveip ca-certificates ipset ttyd luci-lib-taskd taskd \
+            shadow-utils shadow-useradd block-mount lsblk e2fsprogs parted \
+            smartmontools smartd smartmontools-drivedb mdadm \
+            zoneinfo-core zoneinfo-asia; do
+            grep -Eq "^CONFIG_PACKAGE_${dep}=[ym]$" .config || { echo "ERROR: dependency ${dep} is not selected"; exit 1; }
+          done
+
+          if grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS=y$' .config; then
+            echo "ERROR: initramfs images must be disabled"; exit 1
+          fi
+          grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi=y$' .config
+          grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_znxt_zn504xg-d=y$' .config
+          grep -q '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y$' .config
+          count=$(grep -c '^CONFIG_TARGET_DEVICE_airoha_an7581_DEVICE_.*=y$' .config || true)
+          [ "$count" -eq 3 ] || { echo "ERROR: expected 3 devices, got $count"; exit 1; }
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build an7581
+        run: make -j"$(nproc)"
+
+      - name: Collect sysupgrade images
+        run: |
+          mkdir -p release
+          DATE=$(date -u +%Y%m%d)
+          KERNEL_VER=$(basename "$(find build_dir -maxdepth 4 -type d -name 'linux-6.*' | head -n1)" | sed 's/^linux-//')
+          [ -n "$KERNEL_VER" ] || KERNEL_VER=6.18.55
+
+          copy_image() {
+            pattern="$1"
+            name="$2"
+            src=$(find bin/targets/airoha/an7581 -maxdepth 1 -type f -name "*${pattern}*sysupgrade*" | head -n1)
+            [ -n "$src" ] || { echo "ERROR: no sysupgrade image for ${name}"; exit 1; }
+            ext="${src##*.}"
+            dst="release/Awrt-${name}-${KERNEL_VER}-${DATE}-sysupgrade.${ext}"
+            cp "$src" "$dst"
+            echo "$dst"
+          }
+
+          copy_image "nokia*xg-040g-md*ubi" "nokia-xg-040g-md-ubi"
+          copy_image "znxt*zn504xg-d" "znxt-zn504xg-d"
+          copy_image "fiberhome*hg5585f-cu" "fiberhome-hg5585f-cu"
+
+          cd release
+          sha256sum Awrt-* > sha256sums
+          ls -l
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: awrt-passwall
+          path: |
+            release/Awrt-*
+            release/sha256sums
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create PassWall release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download firmware
+        uses: actions/download-artifact@v4
+        with:
+          name: awrt-passwall
+          path: release
+
+      - name: Create checksums
+        working-directory: release
+        run: sha256sum Awrt-* > sha256sums
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          PLUGIN_NAME: PassWall
+        run: |
+          TITLE_DATE=$(date -u +%Y-%m-%d)
+          args=(
+            "$RELEASE_TAG"
+            release/Awrt-*
+            release/sha256sums
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "Awrt ${PLUGIN_NAME} $RELEASE_TAG ($TITLE_DATE)"
+            --generate-notes
+          )
+          if [ "$PRERELEASE" = true ]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
