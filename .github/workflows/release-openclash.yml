@@ -170,11 +170,10 @@ jobs:
             fi
           done
 
-          for dep in dnsmasq-full bash curl ca-bundle ip-full unzip luci-compat xz-utils \
+          for dep in dnsmasq-full bash curl ca-bundle ca-certificates ip-full unzip luci-compat xz-utils \
             kmod-mt7915e kmod-mt7916-firmware wpad-openssl \
-            ruby ruby-yaml flock coreutils-timeout ucode-mod-math \
-            lua libuci-lua luci-lib-jsonc coreutils-base64 coreutils-nohup \
-            resolveip ca-certificates ipset ttyd luci-lib-taskd taskd \
+            ruby ruby-yaml ipset kmod-tun kmod-nft-tproxy \
+            ttyd luci-lib-taskd taskd \
             shadow-utils shadow-useradd block-mount lsblk e2fsprogs parted \
             smartmontools smartd smartmontools-drivedb mdadm \
             zoneinfo-core zoneinfo-asia; do
