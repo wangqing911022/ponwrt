@@ -1,3 +1,4 @@
+
 name: Awrt OpenClash
 
 on:
@@ -172,7 +173,7 @@ jobs:
           for dep in dnsmasq-full bash curl ca-bundle ip-full unzip luci-compat xz-utils \
             kmod-mt7915e kmod-mt7916-firmware wpad-openssl \
             ruby ruby-yaml flock coreutils-timeout ucode-mod-math \
-            lyaml lua libuci-lua luci-lib-jsonc coreutils-base64 coreutils-nohup \
+            lua libuci-lua luci-lib-jsonc coreutils-base64 coreutils-nohup \
             resolveip ca-certificates ipset ttyd luci-lib-taskd taskd \
             shadow-utils shadow-useradd block-mount lsblk e2fsprogs parted \
             smartmontools smartd smartmontools-drivedb mdadm \
