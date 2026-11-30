@@ -1,0 +1,33 @@
+name: Merge branch into master
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to merge into master"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Merge branch into master
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BR="${{ inputs.branch }}"
+          git fetch origin "$BR"
+          git checkout master
+          git merge --no-edit "origin/$BR"
+          git push origin master
+          echo "master -> $(git rev-parse --short HEAD)"
