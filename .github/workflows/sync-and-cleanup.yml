@@ -1,0 +1,124 @@
+name: Sync upstream and remove unused plugins
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "sync = merge upstream then cleanup; cleanup = cleanup only"
+        required: true
+        default: "sync"
+        type: choice
+        options:
+          - sync
+          - cleanup
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Prepare branch
+        run: |
+          set -e
+          if [ "${{ inputs.action }}" = "sync" ]; then
+            git remote add upstream https://github.com/pbs05/ponwrt.git
+            git fetch upstream master
+            BR="sync/upstream-$(date -u +%Y%m%d-%H%M)"
+            git checkout -b "$BR"
+            if ! git merge -X ours --no-edit upstream/master; then
+              echo "Resolving remaining conflicts in favor of the local branch"
+              git diff --name-only --diff-filter=U -z | while IFS= read -r -d '' f; do
+                if git cat-file -e ":2:$f" 2>/dev/null; then
+                  git checkout --ours -- "$f" && git add -- "$f"
+                else
+                  git rm -f --ignore-unmatch -- "$f"
+                fi
+              done
+              if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+                echo "Unresolved conflicts remain:"
+                git diff --name-only --diff-filter=U
+                exit 1
+              fi
+              git commit --no-edit
+            fi
+          else
+            BR="cleanup/remove-unused-plugins-$(date -u +%Y%m%d-%H%M)"
+            git checkout -b "$BR"
+          fi
+          echo "BR=$BR" >> "$GITHUB_ENV"
+
+      - name: Remove unused plugin references
+        run: |
+          python3 - <<'PY'
+          import glob, re
+
+          packages = [
+              "automount", "ntfs3-mount",
+              "block-mount", "mount-utils", "e2fsprogs", "parted", "lsblk", "libparted",
+              "kmod-usb-storage", "kmod-usb-storage-uas", "kmod-usb-storage-extras",
+              "kmod-scsi-core", "kmod-fs-exfat", "kmod-fs-ext4", "kmod-fs-vfat", "kmod-fs-ntfs3",
+              "exfat-fsck", "exfat-mkfs",
+              "luci-app-netspeedtest", "netspeedtest", "librespeed-go", "librespeed-cli",
+              "librespeed-cli-rust", "luci-app-librespeed", "python3-iperf3", "iperf3", "iperf3-ssl", "libiperf3",
+              "luci-app-wrtbwmon", "wrtbwmon", "luci-app-adbyby-plus", "adbyby",
+          ]
+          alt = "|".join(re.escape(p) for p in packages)
+          pkg_re = re.compile(r"^#?\s*CONFIG_PACKAGE_(?:" + alt + r")(?:=.*| is not set)$")
+          mod_re = re.compile(r"^CONFIG_MODULE_DEFAULT_(?:" + alt + r")=.*$")
+
+          changed = []
+          for f in glob.glob("configs/*.config"):
+              lines = open(f, encoding="utf-8", errors="ignore").read().splitlines()
+              out = [l for l in lines if not pkg_re.match(l) and not mod_re.match(l)]
+              if out != lines:
+                  open(f, "w", encoding="utf-8", newline="\n").write("\n".join(out) + "\n")
+                  changed.append(f)
+
+          for f in glob.glob(".github/workflows/release-*.yml"):
+              s = open(f, encoding="utf-8").read()
+              s = s.replace("shadow-utils shadow-useradd block-mount lsblk e2fsprogs parted \\",
+                            "shadow-utils shadow-useradd \\")
+              s = s.replace(
+                  "luci-app-adbyby-plus adbyby librespeed-go iperf3; do",
+                  "luci-app-adbyby-plus adbyby librespeed-go librespeed-cli libiperf3 iperf3 iperf3-ssl \\\n"
+                  "            block-mount mount-utils e2fsprogs parted lsblk \\\n"
+                  "            kmod-usb-storage kmod-usb-storage-uas kmod-scsi-core \\\n"
+                  "            kmod-fs-ext4 kmod-fs-exfat kmod-fs-vfat kmod-fs-ntfs3 automount; do",
+              )
+              open(f, "w", encoding="utf-8", newline="\n").write(s)
+              changed.append(f)
+
+          print("changed:")
+          for c in changed:
+              print(" ", c)
+          PY
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "cleanup: drop USB storage/automount and speedtest/ad-filter plugin references"
+          fi
+
+      - name: Push branch and open pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          git push origin "HEAD:${BR}"
+          gh pr create --base master --head "$BR" \
+            --title "chore: sync upstream and remove unused plugins ($(date -u +%F))" \
+            --body "自动生成：合并 pbs05/ponwrt:master，冲突按本地优先解决（本地删除的保持删除）；并在其上移除 USB 存储/automount、netspeedtest、wrtbwmon、adbyby、iperf3 及相关包的引用。未做构建验证，合并前请先跑一次 release workflow。"
